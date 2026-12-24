@@ -1,0 +1,80 @@
+# Dart and Flutter generated files
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+**/doc/api/
+**/ios/Flutter/.last_build_id
+android/app/debug/
+android/app/profile/
+android/app/release/
+app.*.symbols
+app.*.map.json
+.widget_preview/
+
+# Node dependencies and build outputs
+node_modules/
+dist/
+
+# Local workspace files and databases
+work/
+.worktemp/
+ide-data.sqlite*
+*.sqlite
+*.sqlite3
+*.db
+ide-preferences.json
+
+# Local environment files. Keep templates safe to commit.
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Credentials, private keys, and certificates
+secrets/
+.secrets/
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+credentials.json
+service-account*.json
+*credentials*.json
+*secret*.json
+.npmrc
+.pypirc
+*.token
+*.asc
+*.cer
+*.mobileprovision
+
+# Logs and temporary files
+*.log
+*.pyc
+*.swp
+*.tmp
+*.bak
+
+# IDE and OS files
+.idea/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json.example
+.history/
+.atom/
+.svn/
+.swiftpm/
+migrate_working_dir/

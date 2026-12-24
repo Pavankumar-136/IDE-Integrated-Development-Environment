@@ -1,0 +1,147 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body,#editor{width:100%;height:100%;margin:0;overflow:hidden}
+.breakpoint-mark{background:#ed6161;border-radius:50%;width:9px!important;height:9px!important;margin:5px}
+</style></head><body><div id="editor"></div>
+<script src="vs/loader.js"></script>
+<script>
+require.config({paths:{vs:'./vs'}});
+const send = data => window.chrome.webview.postMessage(data);
+require(['vs/editor/editor.main'], function() {
+  let updating = false, marks = [], enabled = false, aiEnabled = false, registered = new Set(), nextId = 0;
+  const pending = new Map();
+  function request(method, position) {
+    return new Promise(resolve => {
+      const id = ++nextId;
+      const timer = setTimeout(() => { pending.delete(id); resolve(null); }, 8000);
+      pending.set(id, value => { clearTimeout(timer); resolve(value); });
+      send({kind:'languageRequest', id, method, position:{line:position.lineNumber-1,character:position.column-1}});
+    });
+  }
+  function register(language) {
+    if (registered.has(language)) return;
+    registered.add(language);
+    monaco.languages.registerCompletionItemProvider(language, {
+      triggerCharacters:['.'],
+      async provideCompletionItems(model, position) {
+        if (!enabled) return {suggestions:[]};
+        const result = await request('textDocument/completion', position);
+        const items = Array.isArray(result) ? result : (result && result.items) || [];
+        return {suggestions:items.map(item => ({
+          label: typeof item.label === 'string' ? item.label : String(item.label),
+          kind:monaco.languages.CompletionItemKind.Text,
+          insertText: (item.textEdit && item.textEdit.newText) || item.insertText || item.label,
+          detail:item.detail, documentation:item.documentation
+        }))};
+      }
+    });
+    monaco.languages.registerHoverProvider(language, {
+      async provideHover(model, position) {
+        if (!enabled) return null;
+        const result = await request('textDocument/hover', position);
+        if (!result || !result.contents) return null;
+        const contents = Array.isArray(result.contents) ? result.contents : [result.contents];
+        return {contents:contents.map(c => ({value:typeof c === 'string' ? c : (c.value || '')}))};
+      }
+    });
+  }
+  if (monaco.languages.registerInlineCompletionsProvider) {
+    for (const language of ['dart','javascript','typescript','python','java','html','css','json','c','cpp','csharp']) {
+      monaco.languages.registerInlineCompletionsProvider(language, {
+        async provideInlineCompletions(model, position, context, token) {
+          if (!aiEnabled) return {items:[]};
+          await new Promise(resolve => setTimeout(resolve, 700));
+          if (token.isCancellationRequested || !aiEnabled) return {items:[]};
+          const text = await request('ai/complete', position);
+          if (!text || token.isCancellationRequested) return {items:[]};
+          return {items:[{insertText:text, range:new monaco.Range(position.lineNumber,position.column,position.lineNumber,position.column)}]};
+        },
+        freeInlineCompletions() {}
+      });
+    }
+  }
+  monaco.editor.defineTheme('ide-midnight', {base:'vs-dark', inherit:true, rules:[], colors:{'editor.background':'#17212e'}});
+  monaco.editor.defineTheme('ide-warm', {base:'vs-dark', inherit:true, rules:[], colors:{'editor.background':'#27211f'}});
+  const editor = monaco.editor.create(document.getElementById('editor'), {
+    value:'', language:'plaintext', theme:'vs-dark', automaticLayout:true,
+    glyphMargin:true, minimap:{enabled:true, maxColumn:80}, folding:true, fontFamily:'Consolas, monospace',
+    scrollBeyondLastLine:false, bracketPairColorization:{enabled:true},
+    quickSuggestions:true, wordWrap:'off'
+  });
+  window.ide = {
+    action(action, text) {
+      if (action === 'undo' || action === 'redo') {
+        const model = editor.getModel();
+        if (action === 'undo') model.undo(); else model.redo();
+      } else if (action === 'type') {
+        const selection = editor.getSelection();
+        editor.pushUndoStop();
+        editor.executeEdits('flutter-keyboard', [{range:selection,text:text ?? '',forceMoveMarkers:true}]);
+        const model = editor.getModel();
+        const position = model.getPositionAt(model.getOffsetAt(selection.getStartPosition()) + (text || '').length);
+        editor.setPosition(position);
+        editor.pushUndoStop();
+      } else {
+        const names = {find:'actions.find',replace:'editor.action.startFindReplaceAction',selectAll:'editor.action.selectAll'};
+        editor.trigger('flutter-keyboard', names[action] || action, null);
+      }
+    },
+    languageResult(id, value) {
+      const finish = pending.get(id);
+      if (finish) { pending.delete(id); finish(value); }
+    },
+    update(data) {
+      updating = true;
+      try {
+        aiEnabled = !!data.aiEnabled;
+        const model = editor.getModel();
+        if (model.getValue() !== data.text) model.setValue(data.text);
+        if (data.offset >= 0 && data.offset <= model.getValueLength() && model.getOffsetAt(editor.getPosition()) !== data.offset) {
+          const position = model.getPositionAt(data.offset);
+          editor.setPosition(position);
+          editor.revealPositionInCenterIfOutsideViewport(position);
+        }
+        if (model.getLanguageId() !== data.language)
+          monaco.editor.setModelLanguage(model, data.language);
+        enabled = !!data.languageEnabled;
+        if (enabled) register(data.language);
+        monaco.editor.setModelMarkers(model, 'language-service', (data.diagnostics || []).filter(d => d.range).map(d => ({
+          startLineNumber:d.range.start.line+1, startColumn:d.range.start.character+1,
+          endLineNumber:d.range.end.line+1, endColumn:d.range.end.character+1,
+          message:String(d.message), severity:d.severity === 1 ? monaco.MarkerSeverity.Error :
+            d.severity === 2 ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Info
+        })));
+        monaco.editor.setTheme(!data.dark ? 'vs' : data.themePreset === 'Midnight' ? 'ide-midnight' : data.themePreset === 'Warm' ? 'ide-warm' : 'vs-dark');
+        editor.updateOptions({fontSize:data.fontSize});
+        marks = editor.deltaDecorations(marks, data.breakpoints.map(line => ({
+          range:new monaco.Range(line,1,line,1),
+          options:{isWholeLine:true,glyphMarginClassName:'breakpoint-mark'}
+        })));
+      } finally { updating = false; }
+    }
+  };
+  editor.onDidChangeModelContent(() => {
+    if (!updating) send({kind:'change',text:editor.getValue(),offset:editor.getModel().getOffsetAt(editor.getPosition())});
+  });
+  editor.onDidChangeCursorSelection(e => {
+    const m = editor.getModel();
+    if (!updating) send({kind:'selection',base:m.getOffsetAt(e.selection.getSelectionStart()),extent:m.getOffsetAt(e.selection.getPosition())});
+  });
+  editor.onDidFocusEditorText(() => send({kind:'focus'}));
+  for (const [key, command] of [
+    [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyP, 'palette'],
+    [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyG, 'line'],
+    [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backslash, 'split'],
+    [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Backquote, 'terminal'],
+    [monaco.KeyCode.F12, 'definition'],
+    [monaco.KeyMod.Shift | monaco.KeyCode.F12, 'references']
+  ]) editor.addCommand(key, () => send({kind:'command',command}));
+  editor.onMouseDown(e => {
+    if (e.target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN)
+      send({kind:'breakpoint',line:e.target.position.lineNumber});
+  });
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyP, () => send({kind:'quickOpen'}));
+  editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => send({kind:'save'}));
+  send({kind:'ready'});
+}, function(error) { send({kind:'error',message:String(error)}); });
+</script></body></html>
